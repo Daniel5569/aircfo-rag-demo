@@ -1,11 +1,15 @@
 # airCFO RAG demo — a financial context layer, exposed as an MCP server
 
-A working proof of concept for the exact thing airCFO's founding engineer post describes:
-a RAG layer over a startup's financial data, exposed as an MCP server, with an agentic
-chat layer on top that cites its sources row by row.
+A small working demo, built by an outsider after reading a job post by airCFO. It is not an airCFO
+product and has no connection with the company. It searches a startup's financial data (all invented),
+exposes the tools as an MCP server, and has a chat that cites its sources row by row.
+
+> **What runs in the live demo:** no model key is set, so the chat runs in `[degraded mode]`: keywords
+> choose the tool and the answer lists the data found. With an `ANTHROPIC_API_KEY`, Claude chooses the
+> tools. There are no automated tests yet.
 
 Ask it "why did our SaaS spend jump in March?" and it doesn't just retrieve similar
-text — it calls a `monthly_flux_analysis` tool, computes the actual month-over-month
+text — with a model key it calls a `monthly_flux_analysis` tool, computes the actual month-over-month
 delta, and cites the three new vendors and the Notion seat upgrade that caused it.
 
 ## Mental model
@@ -52,8 +56,8 @@ client.
 
 ## The 3 tools
 
-- **`search_financial_records`** — semantic search (sentence-transformers
-  embeddings) over transactions, invoices, monthly P&L, and vendor contract
+- **`search_financial_records`** — text search (TF-IDF vectors: it matches
+  words, not meaning) over transactions, invoices, monthly P&L, and vendor contract
   PDFs. Good for open-ended lookups ("what does our Notion contract say about
   renewal").
 - **`monthly_flux_analysis(month)`** — deterministic computation, not a vector
@@ -68,14 +72,14 @@ client.
 
 ## Design decisions worth knowing about
 
-- **Local dev uses SQLite, production targets pgvector on Neon.**
+- **The demo uses SQLite; a pgvector version is written but not working yet.**
   `ingest/vector_store.py` defines one `VectorStore` interface with two
   implementations. Docker Desktop wasn't available in the environment this was
   built in, so local dev/demo runs on a zero-infra SQLite backend (cosine
   similarity in Python — fine at this data volume). Setting `DATABASE_URL`
-  switches to the pgvector implementation with no code changes elsewhere.
-  `docker-compose.yml` is included for local Postgres+pgvector once Docker is
-  available.
+  selects the pgvector implementation, but its column is fixed at 384 dimensions
+  while the current vectors have 376, so it needs a fix first. It has not been
+  tested.
 - **The REST chat endpoint is agentic, not just RAG.** An earlier version of
   `query_financials` only ever did vector search, which meant "why did SaaS
   spend jump in March" retrieved the March P&L row (which shows *that* it
@@ -84,11 +88,12 @@ client.
   decide `monthly_flux_analysis("March 2026")` is the right call — same
   pattern a real MCP client (Claude Desktop, Claude Code) does automatically
   when you point it at `mcp_server/server.py`.
-- **Embeddings are local (sentence-transformers), not an API call.** No
-  external dependency or per-request cost for retrieval; only the final answer
-  synthesis calls the Anthropic API.
+- **Vectors are TF-IDF (scikit-learn), computed locally.** The first version used
+  sentence-transformers, but it needed more memory than the free server has.
+  TF-IDF is light and free, and misses synonyms. Only the final answer calls the
+  Anthropic API.
 - **Degraded mode is explicit, not silent.** Without `ANTHROPIC_API_KEY` set,
-  `/api/chat` still returns cited results (raw semantic search) but prefixes
+  `/api/chat` still returns cited results (tools chosen by keyword) but prefixes
   the answer with `[degraded mode]` rather than pretending to reason across
   tools it never called.
 
@@ -131,7 +136,7 @@ Add to `claude_desktop_config.json`:
 }
 ```
 
-### Postgres + pgvector (matches the production target)
+### Postgres + pgvector (not working yet: see the vector size note above)
 
 ```bash
 docker compose up -d
@@ -141,20 +146,17 @@ python ingest/ingest.py
 
 ## Deploying (Vercel + Render)
 
-Backend runs on Render, not Vercel: Vercel's Python serverless functions cap
-deployment size well below what `sentence-transformers` + `torch` need. Render
-runs a normal long-lived Python process instead, no size limit problem.
+The backend runs on Render as a normal long-lived Python process; the page is on Vercel.
 
 The free demo deployment skips Postgres/Neon entirely and ships the
 pre-built SQLite index (`ingest/aircfo_demo.sqlite3`) committed in the repo,
 for a reason worth knowing: Render's free instance is 512MB RAM / 0.1 CPU,
 and running `ingest.py` (downloads + runs the embedding model) at every cold
-start blew past Render's ~5 minute port-binding timeout before the server
+start, in the first version, blew past Render's ~5 minute port-binding timeout before the server
 even came up. Regenerating and re-committing that file after changing the
 dataset is a one-line `python ingest/ingest.py` run before pushing. A real
-deployment with live data would use pgvector on Neon (the code already
-supports it via `DATABASE_URL`, see `ingest/vector_store.py`) on an instance
-with enough CPU/RAM to embed at request time.
+deployment with live data would use pgvector on Neon, once the vector size
+in `ingest/vector_store.py` is fixed.
 
 1. **Render**: create a free account, "New +" → "Web Service", point it at
    this GitHub repo. Root Directory `mcp_server`, Build Command
